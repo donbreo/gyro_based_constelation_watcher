@@ -14,6 +14,11 @@ interface Star {
     v: THREE.Vector3
 }
 
+interface Constellation {
+    name: string
+    center: THREE.Vector3
+}
+
 const scene = new THREE.Scene()
 
 const camera = new THREE.PerspectiveCamera(30, window.innerWidth / window.innerHeight, 1, 1000)
@@ -44,6 +49,7 @@ function onWindowResize() {
 }
 
 const stars: { [id: number]: Star } = {}
+const constellations: { [name: string]: Constellation } = {}
 
 //bsc5.dat @ http://tdc-www.harvard.edu/catalogs/bsc5.readme
 const bsc5dat = new XMLHttpRequest()
@@ -174,9 +180,17 @@ bsc5dat.onreadystatechange = function () {
                         )
                         const center = new THREE.Vector3()
                         constellationLineBox.getCenter(center)
+                        
+                        // Store constellation data
+                        const constellationName = rowData[0]
+                        constellations[constellationName] = {
+                            name: constellationName,
+                            center: center.clone()
+                        }
+                        
                         var constellationDiv = document.createElement('div')
                         constellationDiv.className = 'constellationLabel'
-                        constellationDiv.textContent = rowData[0]
+                        constellationDiv.textContent = constellationName
                         var constellationLabel = new CSS2DObject(constellationDiv)
                         constellationLabel.position.set(center.x, center.y, center.z)
                         constellationLabel.userData.type = 'constellationName'
@@ -215,6 +229,49 @@ function fragmentShader() {
     `
 }
 
+// Camera animation variables
+let isCameraAnimating = false
+let cameraAnimationDuration = 2000 // milliseconds
+let cameraAnimationStart = 0
+let cameraStartPosition = new THREE.Vector3()
+let cameraTargetPosition = new THREE.Vector3()
+let controlsStartTarget = new THREE.Vector3()
+let controlsTargetPosition = new THREE.Vector3()
+
+function animateCamera(targetPosition: THREE.Vector3) {
+    if (isCameraAnimating) return
+    
+    isCameraAnimating = true
+    cameraAnimationStart = Date.now()
+    cameraStartPosition.copy(camera.position)
+    cameraTargetPosition.copy(targetPosition).normalize().multiplyScalar(20)
+    controlsStartTarget.copy(controls.target)
+    controlsTargetPosition.copy(targetPosition)
+    
+    controls.enableDamping = false
+}
+
+function updateCameraAnimation() {
+    if (!isCameraAnimating) return
+    
+    const elapsed = Date.now() - cameraAnimationStart
+    const progress = Math.min(elapsed / cameraAnimationDuration, 1)
+    
+    // Easing function (easeInOutCubic)
+    const easeProgress = progress < 0.5 
+        ? 4 * progress * progress * progress 
+        : 1 - Math.pow(-2 * progress + 2, 3) / 2
+    
+    camera.position.lerpVectors(cameraStartPosition, cameraTargetPosition, easeProgress)
+    controls.target.lerpVectors(controlsStartTarget, controlsTargetPosition, easeProgress)
+    controls.update()
+    
+    if (progress >= 1) {
+        isCameraAnimating = false
+        controls.enableDamping = true
+    }
+}
+
 const stats = new Stats()
 document.body.appendChild(stats.dom)
 
@@ -247,7 +304,31 @@ gui.add(guiData, 'constellationNames').onChange(() => {
     })
 })
 
+// Add constellation navigation folder
+const constellationFolder = gui.addFolder('Constellations')
+const constellationButtons = {
+    'Orion': () => constellations['Ori'] && animateCamera(constellations['Ori'].center),
+    'Cancer': () => constellations['Cnc'] && animateCamera(constellations['Cnc'].center),
+    'Leo': () => constellations['Leo'] && animateCamera(constellations['Leo'].center),
+    'Virgo': () => constellations['Vir'] && animateCamera(constellations['Vir'].center),
+    'Ursa Major': () => constellations['UMa'] && animateCamera(constellations['UMa'].center),
+    'Ursa Minor': () => constellations['UMi'] && animateCamera(constellations['UMi'].center),
+    'Cassiopeia': () => constellations['Cas'] && animateCamera(constellations['Cas'].center),
+    'Pegasus': () => constellations['Peg'] && animateCamera(constellations['Peg'].center),
+    'Andromeda': () => constellations['And'] && animateCamera(constellations['And'].center),
+    'Perseus': () => constellations['Per'] && animateCamera(constellations['Per'].center),
+    'Cepheus': () => constellations['Cep'] && animateCamera(constellations['Cep'].center),
+    'Draco': () => constellations['Dra'] && animateCamera(constellations['Dra'].center),
+}
+
+Object.entries(constellationButtons).forEach(([name, callback]) => {
+    constellationFolder.add({ [name]: callback }, name)
+})
+
+constellationFolder.open()
+
 function animate() {
+    updateCameraAnimation()
     controls.update()
 
     renderer.render(scene, camera)
