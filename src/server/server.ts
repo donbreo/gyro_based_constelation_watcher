@@ -2,7 +2,7 @@ import express from "express"
 import path from "path"
 import http from "http"
 
-const port: number = 3000
+const port: number = Number(process.env.PORT) || 8082
 
 class App {
     private server: http.Server
@@ -26,7 +26,7 @@ class App {
         // # tsc -p ./src/server  (this compiles ./src/server/server.ts into ./dist/server/server.js)
         // # npm start            (this starts nodejs with express and serves the ./dist/client folder)
         // 
-        // visit http://127.0.0.1:3000
+        // visit http://127.0.0.1:8082
 
         this.server = new http.Server(app);
     }

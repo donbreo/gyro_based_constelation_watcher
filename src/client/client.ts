@@ -40,6 +40,309 @@ const controls = new OrbitControls(camera, renderer.domElement)
 controls.enableDamping = true
 controls.zoomSpeed = 4
 
+const clock = new THREE.Clock()
+
+const gyroEuler = new THREE.Euler()
+const gyroQuat0 = new THREE.Quaternion()
+const gyroQuat1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5))
+const gyroZee = new THREE.Vector3(0, 0, 1)
+
+let isGyroEnabled = false
+let hasGyroData = false
+let gyroAlpha = 0
+let gyroBeta = 0
+let gyroGamma = 0
+let screenOrientation = 0
+let gyroDataTimeoutId: number | null = null
+
+const movementState = {
+    forward: false,
+    back: false,
+    left: false,
+    right: false,
+    up: false,
+    down: false,
+}
+
+const movementSpeed = 18
+
+const gyroStatus = document.createElement('div')
+gyroStatus.textContent = 'Gyroscope: off'
+gyroStatus.style.position = 'fixed'
+gyroStatus.style.left = '12px'
+gyroStatus.style.top = '12px'
+gyroStatus.style.padding = '6px 10px'
+gyroStatus.style.fontFamily = 'sans-serif'
+gyroStatus.style.fontSize = '12px'
+gyroStatus.style.color = '#ffffff'
+gyroStatus.style.background = 'rgba(0, 0, 0, 0.5)'
+gyroStatus.style.border = '1px solid rgba(255, 255, 255, 0.45)'
+gyroStatus.style.borderRadius = '8px'
+gyroStatus.style.zIndex = '20'
+gyroStatus.style.pointerEvents = 'none'
+document.body.appendChild(gyroStatus)
+
+const gyroButton = document.createElement('button')
+gyroButton.textContent = 'Enable Gyroscope'
+gyroButton.style.position = 'fixed'
+gyroButton.style.left = '12px'
+gyroButton.style.top = '52px'
+gyroButton.style.padding = '8px 12px'
+gyroButton.style.fontFamily = 'sans-serif'
+gyroButton.style.fontSize = '13px'
+gyroButton.style.color = '#ffffff'
+gyroButton.style.background = 'rgba(12, 28, 58, 0.75)'
+gyroButton.style.border = '1px solid rgba(255, 255, 255, 0.5)'
+gyroButton.style.borderRadius = '8px'
+gyroButton.style.zIndex = '21'
+document.body.appendChild(gyroButton)
+
+function updateGyroStatus(message?: string) {
+    if (message) {
+        gyroStatus.textContent = message
+        return
+    }
+    gyroStatus.textContent = isGyroEnabled ? 'Gyroscope: on' : 'Gyroscope: off'
+}
+
+function getScreenOrientationRad() {
+    const orientation = window.screen.orientation
+        ? window.screen.orientation.angle
+        : Number((window as any).orientation || 0)
+    return THREE.MathUtils.degToRad(orientation)
+}
+
+function setCameraQuaternionFromGyro(
+    quaternion: THREE.Quaternion,
+    alpha: number,
+    beta: number,
+    gamma: number,
+    orient: number
+) {
+    gyroEuler.set(beta, alpha, -gamma, 'YXZ')
+    quaternion.setFromEuler(gyroEuler)
+    quaternion.multiply(gyroQuat1)
+    quaternion.multiply(gyroQuat0.setFromAxisAngle(gyroZee, -orient))
+}
+
+function onDeviceOrientation(event: DeviceOrientationEvent) {
+    if (event.alpha === null || event.beta === null || event.gamma === null) {
+        return
+    }
+
+    hasGyroData = true
+    gyroAlpha = THREE.MathUtils.degToRad(event.alpha)
+    gyroBeta = THREE.MathUtils.degToRad(event.beta)
+    gyroGamma = THREE.MathUtils.degToRad(event.gamma)
+
+    if (isGyroEnabled) {
+        updateGyroStatus('Gyroscope: on')
+    }
+}
+
+function clearGyroDataTimeout() {
+    if (gyroDataTimeoutId !== null) {
+        window.clearTimeout(gyroDataTimeoutId)
+        gyroDataTimeoutId = null
+    }
+}
+
+function scheduleGyroDataTimeout() {
+    clearGyroDataTimeout()
+    hasGyroData = false
+    gyroDataTimeoutId = window.setTimeout(() => {
+        if (isGyroEnabled && !hasGyroData) {
+            updateGyroStatus('Gyroscope: blocked or unavailable')
+        }
+    }, 2000)
+}
+
+async function checkAndroidSensorAccess() {
+    const navWithPermissions = navigator as Navigator & {
+        permissions?: {
+            query?: (descriptor: PermissionDescriptor) => Promise<{ state: string }>
+        }
+    }
+
+    if (!navWithPermissions.permissions?.query) {
+        return true
+    }
+
+    const sensorNames = ['accelerometer', 'gyroscope']
+    for (const sensor of sensorNames) {
+        try {
+            const result = await navWithPermissions.permissions.query({
+                name: sensor as PermissionName,
+            })
+            if (result.state === 'denied') {
+                updateGyroStatus(`Gyroscope: ${sensor} denied`)
+                return false
+            }
+        } catch {
+            // Some browsers throw for unknown sensor names in Permissions API.
+        }
+    }
+
+    return true
+}
+
+function startGyroscope() {
+    window.addEventListener('deviceorientation', onDeviceOrientation, true)
+    window.addEventListener('orientationchange', onOrientationChange)
+    onOrientationChange()
+    scheduleGyroDataTimeout()
+    isGyroEnabled = true
+    controls.enabled = false
+    updateGyroStatus()
+    gyroButton.textContent = 'Disable Gyroscope'
+}
+
+function stopGyroscope() {
+    window.removeEventListener('deviceorientation', onDeviceOrientation, true)
+    window.removeEventListener('orientationchange', onOrientationChange)
+    clearGyroDataTimeout()
+    isGyroEnabled = false
+    controls.enabled = true
+    updateGyroStatus()
+    gyroButton.textContent = 'Enable Gyroscope'
+}
+
+async function toggleGyroscope() {
+    if (isGyroEnabled) {
+        stopGyroscope()
+        return
+    }
+
+    if (!window.isSecureContext) {
+        updateGyroStatus('Gyroscope: requires HTTPS')
+        return
+    }
+
+    if (typeof DeviceOrientationEvent === 'undefined') {
+        updateGyroStatus('Gyroscope: unsupported browser')
+        return
+    }
+
+    const gyroEvent = DeviceOrientationEvent as any
+    if (typeof gyroEvent.requestPermission === 'function') {
+        const permission = await gyroEvent.requestPermission()
+        if (permission !== 'granted') {
+            updateGyroStatus('Gyroscope: permission denied')
+            return
+        }
+    } else {
+        const hasAndroidSensorAccess = await checkAndroidSensorAccess()
+        if (!hasAndroidSensorAccess) {
+            return
+        }
+    }
+
+    startGyroscope()
+}
+
+function onOrientationChange() {
+    screenOrientation = getScreenOrientationRad()
+}
+
+gyroButton.addEventListener('click', () => {
+    toggleGyroscope().catch(() => {
+        updateGyroStatus('Gyroscope: unavailable')
+    })
+})
+
+function bindPressState(button: HTMLButtonElement, key: keyof typeof movementState) {
+    const pressStart = (event: Event) => {
+        event.preventDefault()
+        movementState[key] = true
+    }
+
+    const pressEnd = (event: Event) => {
+        event.preventDefault()
+        movementState[key] = false
+    }
+
+    button.addEventListener('touchstart', pressStart, { passive: false })
+    button.addEventListener('touchend', pressEnd)
+    button.addEventListener('touchcancel', pressEnd)
+    button.addEventListener('mousedown', pressStart)
+    button.addEventListener('mouseup', pressEnd)
+    button.addEventListener('mouseleave', pressEnd)
+}
+
+const movementPanel = document.createElement('div')
+movementPanel.style.position = 'fixed'
+movementPanel.style.right = '12px'
+movementPanel.style.bottom = '12px'
+movementPanel.style.display = 'grid'
+movementPanel.style.gridTemplateColumns = 'repeat(3, 56px)'
+movementPanel.style.gridTemplateRows = 'repeat(3, 56px)'
+movementPanel.style.gap = '8px'
+movementPanel.style.zIndex = '21'
+
+function createMoveButton(label: string, key: keyof typeof movementState) {
+    const button = document.createElement('button')
+    button.textContent = label
+    button.style.fontSize = '18px'
+    button.style.fontWeight = '700'
+    button.style.color = '#ffffff'
+    button.style.background = 'rgba(10, 18, 42, 0.72)'
+    button.style.border = '1px solid rgba(255, 255, 255, 0.45)'
+    button.style.borderRadius = '10px'
+    button.style.touchAction = 'none'
+    bindPressState(button, key)
+    return button
+}
+
+const blank = document.createElement('div')
+const upButton = createMoveButton('↑', 'forward')
+const upMoveButton = createMoveButton('⤒', 'up')
+const leftButton = createMoveButton('←', 'left')
+const downButton = createMoveButton('↓', 'back')
+const rightButton = createMoveButton('→', 'right')
+const downMoveButton = createMoveButton('⤓', 'down')
+
+movementPanel.appendChild(blank.cloneNode())
+movementPanel.appendChild(upButton)
+movementPanel.appendChild(upMoveButton)
+movementPanel.appendChild(leftButton)
+movementPanel.appendChild(downButton)
+movementPanel.appendChild(rightButton)
+movementPanel.appendChild(blank.cloneNode())
+movementPanel.appendChild(downMoveButton)
+movementPanel.appendChild(blank.cloneNode())
+document.body.appendChild(movementPanel)
+
+function updateGyroAndMovement(delta: number) {
+    if (!isGyroEnabled) return
+
+    if (hasGyroData) {
+        setCameraQuaternionFromGyro(
+            camera.quaternion,
+            gyroAlpha,
+            gyroBeta,
+            gyroGamma,
+            screenOrientation
+        )
+    }
+
+    const step = movementSpeed * delta
+    const forward = new THREE.Vector3()
+    const right = new THREE.Vector3()
+    const up = new THREE.Vector3(0, 1, 0)
+
+    camera.getWorldDirection(forward)
+    right.crossVectors(forward, up).normalize()
+
+    if (movementState.forward) camera.position.addScaledVector(forward, step)
+    if (movementState.back) camera.position.addScaledVector(forward, -step)
+    if (movementState.left) camera.position.addScaledVector(right, -step)
+    if (movementState.right) camera.position.addScaledVector(right, step)
+    if (movementState.up) camera.position.addScaledVector(up, step)
+    if (movementState.down) camera.position.addScaledVector(up, -step)
+
+    controls.target.copy(camera.position).add(forward)
+}
+
 window.addEventListener('resize', onWindowResize, false)
 function onWindowResize() {
     camera.aspect = window.innerWidth / window.innerHeight
@@ -306,19 +609,36 @@ gui.add(guiData, 'constellationNames').onChange(() => {
 
 // Add constellation navigation folder
 const constellationFolder = gui.addFolder('Constellations')
+
+// Offset configuration for constellation centering
+const constellationOffsets: { [key: string]: THREE.Vector3 } = {
+    'Orion': new THREE.Vector3(-2, -2, 0),
+    'Cancer': new THREE.Vector3(-30, -20, 0),
+    'Leo': new THREE.Vector3(-2, -2, 0),
+    'Virgo': new THREE.Vector3(-2, -2, 0),
+    'Ursa Major': new THREE.Vector3(-2, -2, 0),
+    'Ursa Minor': new THREE.Vector3(-2, -2, 0),
+    'Cassiopeia': new THREE.Vector3(-2, -2, 0),
+    'Pegasus': new THREE.Vector3(-2, -2, 0),
+    'Andromeda': new THREE.Vector3(-2, -2, 0),
+    'Perseus': new THREE.Vector3(-2, -2, 0),
+    'Cepheus': new THREE.Vector3(-2, -2, 0),
+    'Draco': new THREE.Vector3(-2, -2, 0),
+}
+
 const constellationButtons = {
-    'Orion': () => constellations['Ori'] && animateCamera(constellations['Ori'].center),
-    'Cancer': () => constellations['Cnc'] && animateCamera(constellations['Cnc'].center),
-    'Leo': () => constellations['Leo'] && animateCamera(constellations['Leo'].center),
-    'Virgo': () => constellations['Vir'] && animateCamera(constellations['Vir'].center),
-    'Ursa Major': () => constellations['UMa'] && animateCamera(constellations['UMa'].center),
-    'Ursa Minor': () => constellations['UMi'] && animateCamera(constellations['UMi'].center),
-    'Cassiopeia': () => constellations['Cas'] && animateCamera(constellations['Cas'].center),
-    'Pegasus': () => constellations['Peg'] && animateCamera(constellations['Peg'].center),
-    'Andromeda': () => constellations['And'] && animateCamera(constellations['And'].center),
-    'Perseus': () => constellations['Per'] && animateCamera(constellations['Per'].center),
-    'Cepheus': () => constellations['Cep'] && animateCamera(constellations['Cep'].center),
-    'Draco': () => constellations['Dra'] && animateCamera(constellations['Dra'].center),
+    'Orion': () => constellations['Ori'] && animateCamera(constellations['Ori'].center.clone().add(constellationOffsets['Orion'])),
+    'Cancer': () => constellations['Cnc'] && animateCamera(constellations['Cnc'].center.clone().add(constellationOffsets['Cancer'])),
+    'Leo': () => constellations['Leo'] && animateCamera(constellations['Leo'].center.clone().add(constellationOffsets['Leo'])),
+    'Virgo': () => constellations['Vir'] && animateCamera(constellations['Vir'].center.clone().add(constellationOffsets['Virgo'])),
+    'Ursa Major': () => constellations['UMa'] && animateCamera(constellations['UMa'].center.clone().add(constellationOffsets['Ursa Major'])),
+    'Ursa Minor': () => constellations['UMi'] && animateCamera(constellations['UMi'].center.clone().add(constellationOffsets['Ursa Minor'])),
+    'Cassiopeia': () => constellations['Cas'] && animateCamera(constellations['Cas'].center.clone().add(constellationOffsets['Cassiopeia'])),
+    'Pegasus': () => constellations['Peg'] && animateCamera(constellations['Peg'].center.clone().add(constellationOffsets['Pegasus'])),
+    'Andromeda': () => constellations['And'] && animateCamera(constellations['And'].center.clone().add(constellationOffsets['Andromeda'])),
+    'Perseus': () => constellations['Per'] && animateCamera(constellations['Per'].center.clone().add(constellationOffsets['Perseus'])),
+    'Cepheus': () => constellations['Cep'] && animateCamera(constellations['Cep'].center.clone().add(constellationOffsets['Cepheus'])),
+    'Draco': () => constellations['Dra'] && animateCamera(constellations['Dra'].center.clone().add(constellationOffsets['Draco'])),
 }
 
 Object.entries(constellationButtons).forEach(([name, callback]) => {
@@ -328,7 +648,9 @@ Object.entries(constellationButtons).forEach(([name, callback]) => {
 constellationFolder.open()
 
 function animate() {
+    const delta = clock.getDelta()
     updateCameraAnimation()
+    updateGyroAndMovement(delta)
     controls.update()
 
     renderer.render(scene, camera)

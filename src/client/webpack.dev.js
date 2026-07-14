@@ -9,6 +9,7 @@ module.exports = merge(common, {
         static: {
             directory: path.join(__dirname, '../../dist/client'),
         },
+        port: 8082,
         hot: true,
     },
 })
